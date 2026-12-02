@@ -26,7 +26,7 @@ jobs:
           cat > app/build.gradle <<'END'
           plugins { id 'com.android.application' version '8.5.2' }
           android { namespace 'com.cleanplay.tv'; compileSdk 34
-            defaultConfig { applicationId 'com.cleanplay.tv'; minSdk 29; targetSdk 32; versionCode 3; versionName '0.2.1' }
+            defaultConfig { applicationId 'com.cleanplay.tv'; minSdk 29; targetSdk 34; versionCode 4; versionName '0.2.2' }
           }
           END
           cat > app/src/main/AndroidManifest.xml <<'END'
@@ -34,11 +34,14 @@ jobs:
             <uses-permission android:name="android.permission.RECORD_AUDIO"/>
             <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
             <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
             <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
             <application android:label="CleanPlay TV" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
               <activity android:name=".Subs" android:exported="false"/>
-              <service android:name=".SubtitleService" android:exported="false"/>
+              <service android:name=".SubtitleService" android:exported="false" android:foregroundServiceType="specialUse"><property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User initiated timed subtitle audio filtering"/></service>
               <service android:name=".Capture" android:foregroundServiceType="mediaProjection|microphone" android:exported="false"/>
             </application>
           </manifest>
@@ -50,7 +53,7 @@ jobs:
             int mode; LinearLayout layout;
             void button(String label,Runnable action){ Button b=new Button(this); b.setText(label); layout.addView(b); b.setOnClickListener(v->action.run()); }
             public void onCreate(Bundle b){super.onCreate(b); layout=new LinearLayout(this); layout.setOrientation(1); layout.setPadding(48,32,48,32); setContentView(layout);
-              TextView t=new TextView(this); t.setText("CleanPlay TV 0.2.1 — Diagnostics\nStart a test, then open a streaming app. Return here and select Stop and show result. No audio is saved."); t.setTextSize(20); layout.addView(t);
+              TextView t=new TextView(this); t.setText("CleanPlay TV 0.2.2 — Diagnostics\nStart a test, then open a streaming app. Return here and select Stop and show result. No audio is saved."); t.setTextSize(20); layout.addView(t);
               button("Subtitle Sync",()->startActivity(new Intent(this,Subs.class))); button("Test internal audio",()->begin(1)); button("Test microphone",()->begin(2));
               button("Stop and show result",()->{stopService(new Intent(this,Capture.class)); new AlertDialog.Builder(this).setMessage(Capture.status).setPositiveButton("OK",null).show();});
               button("Test mute for 2 seconds",()->{AudioManager a=getSystemService(AudioManager.class); if(a.isVolumeFixed()||a.isStreamMute(AudioManager.STREAM_MUSIC)){Toast.makeText(this,"Fixed volume or already muted",0).show();return;} try{a.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_MUTE,0);new Handler().postDelayed(()->a.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_UNMUTE,0),2000);}catch(Exception e){Toast.makeText(this,e.toString(),1).show();}});
@@ -116,5 +119,5 @@ jobs:
           gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: CleanPlay-TV-v0.2.1
+          name: CleanPlay-TV-v0.2.2
           path: app/build/outputs/apk/debug/app-debug.apk
