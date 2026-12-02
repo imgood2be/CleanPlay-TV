@@ -26,7 +26,7 @@ jobs:
           cat > app/build.gradle <<'END'
           plugins { id 'com.android.application' version '8.5.2' }
           android { namespace 'com.cleanplay.tv'; compileSdk 34
-            defaultConfig { applicationId 'com.cleanplay.tv'; minSdk 29; targetSdk 32; versionCode 1; versionName '0.1' }
+            defaultConfig { applicationId 'com.cleanplay.tv'; minSdk 29; targetSdk 32; versionCode 2; versionName '0.2' }
           }
           END
           cat > app/src/main/AndroidManifest.xml <<'END'
@@ -37,6 +37,9 @@ jobs:
             <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
             <application android:label="CleanPlay TV" android:theme="@android:style/Theme.Material.NoActionBar">
               <activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+              <activity android:name=".Subs" android:exported="false"/>
+              <service android:name=".SubtitleService" android:exported="false"/>
+              <service android:name=".SessionAccess" android:exported="true" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"><intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter></service>
               <service android:name=".Capture" android:foregroundServiceType="mediaProjection|microphone" android:exported="false"/>
             </application>
           </manifest>
@@ -48,8 +51,8 @@ jobs:
             int mode; LinearLayout layout;
             void button(String label,Runnable action){ Button b=new Button(this); b.setText(label); layout.addView(b); b.setOnClickListener(v->action.run()); }
             public void onCreate(Bundle b){super.onCreate(b); layout=new LinearLayout(this); layout.setOrientation(1); layout.setPadding(48,32,48,32); setContentView(layout);
-              TextView t=new TextView(this); t.setText("CleanPlay TV 0.1 — Diagnostics\nStart a test, then open a streaming app. Return here and select Stop and show result. No audio is saved."); t.setTextSize(20); layout.addView(t);
-              button("Test internal audio",()->begin(1)); button("Test microphone",()->begin(2));
+              TextView t=new TextView(this); t.setText("CleanPlay TV 0.2 — Diagnostics\nStart a test, then open a streaming app. Return here and select Stop and show result. No audio is saved."); t.setTextSize(20); layout.addView(t);
+              button("Subtitle Sync",()->startActivity(new Intent(this,Subs.class))); button("Test internal audio",()->begin(1)); button("Test microphone",()->begin(2));
               button("Stop and show result",()->{stopService(new Intent(this,Capture.class)); new AlertDialog.Builder(this).setMessage(Capture.status).setPositiveButton("OK",null).show();});
               button("Test mute for 2 seconds",()->{AudioManager a=getSystemService(AudioManager.class); if(a.isVolumeFixed()||a.isStreamMute(AudioManager.STREAM_MUSIC)){Toast.makeText(this,"Fixed volume or already muted",0).show();return;} try{a.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_MUTE,0);new Handler().postDelayed(()->a.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_UNMUTE,0),2000);}catch(Exception e){Toast.makeText(this,e.toString(),1).show();}});
             }
@@ -75,6 +78,41 @@ jobs:
             public void onDestroy(){running=false;if(rec!=null){try{rec.stop();}catch(Exception e){}rec.release();}if(projection!=null)projection.stop();super.onDestroy();}
           }
           END
+          cat > app/src/main/java/com/cleanplay/tv/Subs.java <<'END'
+          package com.cleanplay.tv;
+          import android.app.*;import android.os.*;import android.content.*;import android.media.session.*;import android.widget.*;import java.util.*;import java.util.regex.*;import java.io.*;
+          public class Subs extends Activity {
+           LinearLayout l; EditText words,pos,offset; TextView info; String source=""; long[] starts,ends;
+           void button(String s,Runnable r){Button b=new Button(this);b.setText(s);l.addView(b);b.setOnClickListener(v->{try{r.run();}catch(Exception e){info.setText(e.toString());}});}
+           EditText field(String hint,String value){EditText e=new EditText(this);e.setHint(hint);e.setText(value);l.addView(e);return e;}
+           public void onCreate(Bundle b){super.onCreate(b);ScrollView scroll=new ScrollView(this);l=new LinearLayout(this);l.setOrientation(1);l.setPadding(24,24,24,24);scroll.addView(l);setContentView(scroll);info=new TextView(this);info.setText("Import matching SRT. Manual timer requires resync after pauses or seeks.");l.addView(info);
+           button("Import SRT",()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,10);});
+           words=field("Blocked words, comma separated","fuck, fucking, shit, bitch, asshole, bastard, चूतिया, मादरचोद, बहनचोद, ਭੈਣਚੋਦ, ਮਾਦਰਚੋਦ");
+           pos=field("Playback position HH:MM:SS","00:00:00");offset=field("Subtitle offset milliseconds","0");
+           button("Scan and preview",()->scan());button("Start / resync timer",()->{scan();if(starts.length==0)throw new IllegalArgumentException("No matching cues");startForegroundService(new Intent(this,SubtitleService.class).putExtra("starts",starts).putExtra("ends",ends).putExtra("position",time(pos.getText().toString())));info.setText("Timer started. Switch to player immediately.");});
+           button("Stop / pause and restore sound",()->{stopService(new Intent(this,SubtitleService.class));info.setText("Stopped. Enter current playback position to restart.");});button("Timer status",()->info.setText(SubtitleService.status));
+           button("Enable media session access",()->startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")));
+           button("Inspect media sessions",()->{StringBuilder s=new StringBuilder();for(MediaController c:getSystemService(MediaSessionManager.class).getActiveSessions(new ComponentName(this,SessionAccess.class))){PlaybackState p=c.getPlaybackState();s.append(c.getPackageName()).append(": ").append(p==null?"no state":p.getPosition()+" ms, state "+p.getState()).append("\n");}info.setText(s.length()==0?"No active sessions":s.toString());});}
+           long time(String s){String[] a=s.trim().replace(',','.').split(":");if(a.length!=3)throw new IllegalArgumentException("Use HH:MM:SS");return Long.parseLong(a[0])*3600000+Long.parseLong(a[1])*60000+Math.round(Double.parseDouble(a[2])*1000);}
+           void scan(){ArrayList<Long> a=new ArrayList<>(),b=new ArrayList<>();StringBuilder preview=new StringBuilder();long shift=Long.parseLong(offset.getText().toString().trim());ArrayList<String> terms=new ArrayList<>();for(String w:words.getText().toString().split(","))if(!w.trim().isEmpty())terms.add(Pattern.quote(w.trim()));if(terms.isEmpty())throw new IllegalArgumentException("Enter blocked words");Pattern bad=Pattern.compile("(?iu)(?<![\\p{L}\\p{M}\\p{N}])(?:"+String.join("|",terms)+")(?![\\p{L}\\p{M}\\p{N}])");Pattern cue=Pattern.compile("(?m)^(\\d{2}:\\d{2}:\\d{2}[,.]\\d{3})\\s*-->\\s*(\\d{2}:\\d{2}:\\d{2}[,.]\\d{3})[^\\n]*\\n([\\s\\S]*?)(?=\\n\\s*\\n|\\z)");Matcher m=cue.matcher(source);int count=0;while(m.find()){count++;if(bad.matcher(m.group(3)).find()){long x=Math.max(0,time(m.group(1))+shift-300),y=time(m.group(2))+shift+200;if(y>x){a.add(x);b.add(y);if(a.size()<=20)preview.append(m.group(1)).append(" ").append(m.group(3)).append("\n");}}}if(count==0)throw new IllegalArgumentException("No valid SRT cues found");starts=new long[a.size()];ends=new long[b.size()];for(int j=0;j<a.size();j++){starts[j]=a.get(j);ends[j]=b.get(j);}info.setText(count+" cues; "+a.size()+" mute intervals (first 20):\n"+preview);}
+           protected void onActivityResult(int r,int c,Intent d){super.onActivityResult(r,c,d);if(r==10&&c==RESULT_OK&&d!=null){try(InputStream in=getContentResolver().openInputStream(d.getData())){ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1){if(out.size()+n>5000000)throw new IOException("File too large");out.write(buf,0,n);}source=new String(out.toByteArray(),java.nio.charset.StandardCharsets.UTF_8).replace("\r\n","\n").replace("\r","\n").replace("\uFEFF","");scan();}catch(Exception e){info.setText(e.toString());}}}
+          }
+          END
+          cat > app/src/main/java/com/cleanplay/tv/SubtitleService.java <<'END'
+          package com.cleanplay.tv;
+          import android.app.*;import android.os.*;import android.content.*;import android.media.*;
+          public class SubtitleService extends Service {
+           static volatile String status="Stopped"; Handler h=new Handler(); AudioManager audio; boolean owned=false; long base,position; long[] starts,ends;
+           public IBinder onBind(Intent i){return null;}
+           void restore(){if(owned){audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_UNMUTE,0);owned=false;}}
+           Runnable tick=new Runnable(){public void run(){try{long p=position+SystemClock.elapsedRealtime()-base;boolean mute=false;long last=0;if(starts!=null)for(int j=0;j<starts.length;j++){last=Math.max(last,ends[j]);if(p>=starts[j]&&p<ends[j])mute=true;}if(p>=last){stopSelf();return;}if(mute&&!owned&&!audio.isStreamMute(AudioManager.STREAM_MUSIC)&&!audio.isVolumeFixed()){audio.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_MUTE,0);owned=true;}else if(!mute)restore();status="Position "+p/1000+"s"+(owned?"; muted":"");h.postDelayed(this,50);}catch(Exception e){status=e.toString();stopSelf();}}};
+           public int onStartCommand(Intent i,int f,int id){if(i==null){stopSelf();return START_NOT_STICKY;}audio=getSystemService(AudioManager.class);NotificationManager n=getSystemService(NotificationManager.class);n.createNotificationChannel(new NotificationChannel("subs","Subtitle filtering",2));PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,SubtitleService.class).setAction("stop"),PendingIntent.FLAG_IMMUTABLE);startForeground(2,new Notification.Builder(this,"subs").setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("CleanPlay subtitle timer").addAction(new Notification.Action.Builder(null,"Stop",stop).build()).build());if("stop".equals(i.getAction())){stopSelf();return START_NOT_STICKY;}h.removeCallbacks(tick);restore();starts=i.getLongArrayExtra("starts");ends=i.getLongArrayExtra("ends");position=i.getLongExtra("position",0);base=SystemClock.elapsedRealtime();h.post(tick);return START_NOT_STICKY;}
+           public void onDestroy(){h.removeCallbacks(tick);restore();status="Stopped";super.onDestroy();}
+          }
+          END
+          cat > app/src/main/java/com/cleanplay/tv/SessionAccess.java <<'END'
+          package com.cleanplay.tv; public class SessionAccess extends android.service.notification.NotificationListenerService {}
+          END
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
       - name: Build APK
@@ -83,5 +121,5 @@ jobs:
           gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: CleanPlay-TV-v0.1
+          name: CleanPlay-TV-v0.2
           path: app/build/outputs/apk/debug/app-debug.apk
