@@ -75,8 +75,8 @@ jobs:
             public void onDestroy(){running=false;if(rec!=null){try{rec.stop();}catch(Exception e){}rec.release();}if(projection!=null)projection.stop();super.onDestroy();}
           }
           END
-            - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+          - name: Setup Android SDK
+            uses: android-actions/setup-android@v4
       - name: Build APK
         run: |
           sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
