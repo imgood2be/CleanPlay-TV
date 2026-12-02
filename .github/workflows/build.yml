@@ -1,0 +1,85 @@
+name: Build CleanPlay TV
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/build.yml']
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Generate diagnostic application
+        run: |
+          mkdir -p app/src/main/java/com/cleanplay/tv
+          cat > settings.gradle <<'END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'CleanPlayTV'
+          include ':app'
+          END
+          cat > app/build.gradle <<'END'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android { namespace 'com.cleanplay.tv'; compileSdk 34
+            defaultConfig { applicationId 'com.cleanplay.tv'; minSdk 29; targetSdk 32; versionCode 1; versionName '0.1' }
+          }
+          END
+          cat > app/src/main/AndroidManifest.xml <<'END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+            <application android:label="CleanPlay TV" android:theme="@android:style/Theme.Material.NoActionBar">
+              <activity android:name=".Main" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>
+              <service android:name=".Capture" android:foregroundServiceType="mediaProjection|microphone" android:exported="false"/>
+            </application>
+          </manifest>
+          END
+          cat > app/src/main/java/com/cleanplay/tv/Main.java <<'END'
+          package com.cleanplay.tv;
+          import android.app.*; import android.os.*; import android.content.*; import android.media.*; import android.media.projection.*; import android.widget.*;
+          public class Main extends Activity {
+            int mode; LinearLayout layout;
+            void button(String label,Runnable action){ Button b=new Button(this); b.setText(label); layout.addView(b); b.setOnClickListener(v->action.run()); }
+            public void onCreate(Bundle b){super.onCreate(b); layout=new LinearLayout(this); layout.setOrientation(1); layout.setPadding(48,32,48,32); setContentView(layout);
+              TextView t=new TextView(this); t.setText("CleanPlay TV 0.1 — Diagnostics\nStart a test, then open a streaming app. Return here and select Stop and show result. No audio is saved."); t.setTextSize(20); layout.addView(t);
+              button("Test internal audio",()->begin(1)); button("Test microphone",()->begin(2));
+              button("Stop and show result",()->{stopService(new Intent(this,Capture.class)); new AlertDialog.Builder(this).setMessage(Capture.status).setPositiveButton("OK",null).show();});
+              button("Test mute for 2 seconds",()->{AudioManager a=getSystemService(AudioManager.class); if(a.isVolumeFixed()||a.isStreamMute(AudioManager.STREAM_MUSIC)){Toast.makeText(this,"Fixed volume or already muted",0).show();return;} try{a.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_MUTE,0);new Handler().postDelayed(()->a.adjustStreamVolume(AudioManager.STREAM_MUSIC,AudioManager.ADJUST_UNMUTE,0),2000);}catch(Exception e){Toast.makeText(this,e.toString(),1).show();}});
+            }
+            void begin(int m){mode=m;if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=0){requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},5);return;} launch();}
+            public void onRequestPermissionsResult(int r,String[] p,int[] g){super.onRequestPermissionsResult(r,p,g);if(r==5&&g.length>0&&g[0]==0)launch();}
+            void launch(){if(mode==1)startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(),9);else startForegroundService(new Intent(this,Capture.class).putExtra("mic",true));}
+            protected void onActivityResult(int r,int c,Intent d){super.onActivityResult(r,c,d);if(r==9&&c==RESULT_OK&&d!=null)startForegroundService(new Intent(this,Capture.class).putExtra("data",d).putExtra("code",c));}
+          }
+          END
+          cat > app/src/main/java/com/cleanplay/tv/Capture.java <<'END'
+          package com.cleanplay.tv;
+          import android.app.*;import android.content.*;import android.os.*;import android.media.*;import android.media.projection.*;
+          public class Capture extends Service {
+            static volatile String status="No test run"; volatile boolean running; AudioRecord rec; MediaProjection projection;
+            public IBinder onBind(Intent i){return null;}
+            public int onStartCommand(Intent i,int f,int id){if(running||i==null)return START_NOT_STICKY;
+              boolean mic=i.getBooleanExtra("mic",false); NotificationManager nm=getSystemService(NotificationManager.class);nm.createNotificationChannel(new NotificationChannel("test","Audio test",2));
+              startForeground(1,new Notification.Builder(this,"test").setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("CleanPlay audio diagnostic running").build(),mic?128:32);
+              try{AudioFormat fmt=new AudioFormat.Builder().setSampleRate(16000).setEncoding(2).setChannelMask(16).build(); AudioRecord.Builder b=new AudioRecord.Builder().setAudioFormat(fmt).setBufferSizeInBytes(Math.max(4096,AudioRecord.getMinBufferSize(16000,16,2)));
+              if(mic)b.setAudioSource(MediaRecorder.AudioSource.MIC);else{projection=getSystemService(MediaProjectionManager.class).getMediaProjection(i.getIntExtra("code",0),i.getParcelableExtra("data"));projection.registerCallback(new MediaProjection.Callback(){public void onStop(){stopSelf();}},new Handler());b.setAudioPlaybackCaptureConfig(new AudioPlaybackCaptureConfiguration.Builder(projection).addMatchingUsage(AudioAttributes.USAGE_MEDIA).addMatchingUsage(AudioAttributes.USAGE_GAME).build());}
+              rec=b.build();rec.startRecording();running=true;status="Waiting for samples";new Thread(()->{short[] a=new short[2048];long total=0,signal=0;try{while(running){int n=rec.read(a,0,a.length);if(n<0){status="Read error "+n;break;}for(int j=0;j<n;j++){total++;if(Math.abs((int)a[j])>100)signal++;}status="Samples: "+total+"; audible-level samples: "+signal+". Nonzero signal suggests capture works; silence is inconclusive.";}}catch(Exception e){if(running)status=e.toString();}}).start();
+              }catch(Exception e){status=e.toString();stopSelf();}return START_NOT_STICKY;}
+            public void onDestroy(){running=false;if(rec!=null){try{rec.stop();}catch(Exception e){}rec.release();}if(projection!=null)projection.stop();super.onDestroy();}
+          }
+          END
+      - name: Build APK
+        run: |
+          sdkmanager 'platforms;android-34' 'build-tools;34.0.0'
+          gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CleanPlay-TV-v0.1
+          path: app/build/outputs/apk/debug/app-debug.apk
